@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Vectora — Hybrid Search</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  /* ── BASE LAYOUT ─────────────────────────────────────────────────────── */
+  :root {
+    --bg: #0f1115;
+    --panel: #161a22;
+    --border: #262c38;
+    --text: #e6e8eb;
+    --muted: #8a93a6;
+    --accent: #4ea1ff;
+    --good: #4ade80;
+    --bad: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    line-height: 1.5;
+  }
+  .container {
+    max-width: 880px;
+    margin: 0 auto;
+    padding: 48px 24px;
+  }
+  h1 {
+    margin: 0 0 4px;
+    font-size: 28px;
+    font-weight: 600;
+  }
+  .subtitle {
+    color: var(--muted);
+    margin-bottom: 32px;
+    font-size: 14px;
+  }
+  /* ── SEARCH BAR ──────────────────────────────────────────────────────── */
+  .search-row {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  input[type="text"] {
+    flex: 1;
+    padding: 12px 14px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text);
+    font-size: 15px;
+    font-family: inherit;
+  }
+  input[type="text"]:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  button {
+    padding: 12px 20px;
+    background: var(--accent);
+    border: none;
+    border-radius: 8px;
+    color: white;
+    font-size: 15px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .options {
+    display: flex;
+    gap: 16px;
+    margin-bottom: 24px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .options label { cursor: pointer; }
+  /* ── STATUS + RESULTS ────────────────────────────────────────────────── */
+  .status { color: var(--muted); font-size: 13px; margin-bottom: 16px; min-height: 18px; }
+  .result {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 16px;
+    margin-bottom: 12px;
+  }
+  .result-header {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .rank { color: var(--accent); font-weight: 600; }
+  .result-text { font-size: 14px; }
+  .metadata {
+    margin-top: 8px;
+    font-size: 11px;
+    color: var(--muted);
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .score-good { color: var(--good); }
+  .score-bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Vectora</h1>
+  <div class="subtitle">Hybrid embedding retrieval — dense + sparse + reranking</div>
+
+  <form id="search-form">
+    <div class="search-row">
+      <input type="text" id="query" placeholder="Ask anything about scientific papers..." autofocus />
+      <button type="submit" id="submit-btn">Search</button>
+    </div>
+    <div class="options">
+      <label><input type="checkbox" id="rerank" checked /> Rerank with cross-encoder</label>
+      <label>Results: <select id="top_n">
+        <option>5</option><option selected>10</option><option>20</option>
+      </select></label>
+    </div>
+  </form>
+
+  <div class="status" id="status"></div>
+  <div id="results"></div>
+</div>
+
+<script>
+  // ── DOM REFS ──────────────────────────────────────────────────────────
+  const form = document.getElementById("search-form");
+  const queryInput = document.getElementById("query");
+  const rerankInput = document.getElementById("rerank");
+  const topNInput = document.getElementById("top_n");
+  const submitBtn = document.getElementById("submit-btn");
+  const statusEl = document.getElementById("status");
+  const resultsEl = document.getElementById("results");
+
+  // API base. If served from /ui by FastAPI, this is just empty (same origin).
+  // If you open this file directly in a browser, point it at the running server.
+  const API_BASE = window.location.origin.startsWith("http") ? "" : "http://127.0.0.1:8000";
+
+  // ── SEARCH HANDLER ────────────────────────────────────────────────────
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const query = queryInput.value.trim();
+    if (!query) return;
+
+    submitBtn.disabled = true;
+    statusEl.textContent = "Searching...";
+    resultsEl.innerHTML = "";
+
+    const t0 = performance.now();
+    try {
+      const resp = await fetch(`${API_BASE}/search`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query,
+          top_n: parseInt(topNInput.value, 10),
+          rerank: rerankInput.checked,
+        }),
+      });
+      const data = await resp.json();
+      const wall = (performance.now() - t0).toFixed(0);
+
+      if (!resp.ok) {
+        statusEl.textContent = `Error ${resp.status}: ${JSON.stringify(data)}`;
+        return;
+      }
+
+      statusEl.textContent =
+        `${data.num_results} results · server ${data.latency_ms.toFixed(0)}ms · round-trip ${wall}ms`;
+      renderResults(data.results);
+    } catch (err) {
+      statusEl.textContent = "Network error: " + err.message;
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  // ── RENDER ────────────────────────────────────────────────────────────
+  function renderResults(results) {
+    resultsEl.innerHTML = results.map(r => {
+      // Color the score: green = confident match, red = confident non-match.
+      // Threshold depends on the reranker — different models output different
+      // score ranges. We detect the scale by whether scores are bounded in [0,1]
+      // (sigmoid-normalized, like bge-reranker) vs unbounded logits (ms-marco):
+      //   bounded [0,1]:  threshold = 0.5 (sigmoid midpoint)
+      //   unbounded:      threshold = 0  (logit sign)
+      const isBounded = results.every(x => x.rerank_score >= 0 && x.rerank_score <= 1);
+      const threshold = isBounded ? 0.5 : 0;
+      const scoreClass = r.rerank_score >= threshold ? "score-good" : "score-bad";
+      const dense = r.dense_rank ?? "—";
+      const sparse = r.sparse_rank ?? "—";
+      // Bold any chunk-internal text up to 800 chars (full chunks can be long).
+      const text = r.text.length > 800 ? r.text.slice(0, 800) + "…" : r.text;
+      return `
+        <div class="result">
+          <div class="result-header">
+            <span><span class="rank">#${r.final_rank}</span> · doc <code>${r.doc_id}</code></span>
+            <span class="${scoreClass}">score ${r.rerank_score.toFixed(2)}</span>
+          </div>
+          <div class="result-text">${escapeHtml(text)}</div>
+          <div class="metadata">
+            <span>dense rank: ${dense}</span>
+            <span>sparse rank: ${sparse}</span>
+            <span>rrf: ${r.rrf_score.toFixed(4)}</span>
+            <span>chunk: ${r.chunk_id}</span>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function escapeHtml(s) {
+    return s
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+</script>
+</body>
+</html>
